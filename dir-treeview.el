@@ -249,6 +249,16 @@ corresponding file is shown, otherwise not."
   :group 'dir-treeview
   :type 'boolean)
 
+(defcustom dir-treeview-lexicographic-numeric-sort
+  t
+  "Whether nodes are sorted in lexicographic-numeric order.
+The latter means: The strings are compared lexicographically, but sequences of
+digits are converted to numbers and compared as such. This allows for sorting
+where, e.g., \"foobar.9.txt\" comes before \"foobar.10.txt\". In normal
+lexicographic order \"foobar.10.txt\" comes before \"foobar.9.txt\"."
+  :group 'dir-treeview
+  :type 'boolean)
+
 (defcustom dir-treeview-compare-filenames-function
   'dir-treeview-default-compare-filenames
   "Function used to sort filenames.
@@ -363,7 +373,7 @@ If `dir-treeview-default-icon' is nil, the node doesn't get an icon."
   "Faces to highlight filenames.
 
 This variable is an alist, thus, a list of key-value pairs.  The keys are
-'testers', the values are faces (symbols denoting face names).
+testers, the values are faces (symbols denoting face names).
 
 Each tester must be either a regular expression or a Lisp function.  It
 decides whether the corresponding face is applied to the filename of a given
@@ -418,14 +428,14 @@ expression should be \"[\\/]\"."
   
   "List of programs and functions to open files.
 
-This list controls the entries of the 'Open with ...' submenu of the popup menu
-of a node.  Each entry consists of a 'tester' and an 'action'.  The tester
+This list controls the entries of the \"Open with ...\" submenu of the popup
+menu of a node.  Each entry consists of a tester and an action.  The tester
 controls whether the submenu entry is shown, and the action controls what
 happens when the entry is clicked.
 
 The tester must be either a regular expression or a Lisp function.  If a regular
 expression, the entry is excluded from the submenu when the absolute filename of
-the node doesn't match the regular expression.  If the tester is a Lisp
+the node doesn\\='t match the regular expression.  If the tester is a Lisp
 function, the function is called with the absolute filename of the node as
 argument, and the entry is excluded from the submenu if the function returns
 nil.
@@ -437,7 +447,7 @@ with the specified parameters (if any) and the absolute filename of the node
 added as the last parameter.  If the action is a Lisp function, the function
 is called with one argument, the absolute filename of the node.
 
-If the action is an external program, but the executable doesn't exist, the
+If the action is an external program, but the executable doesn\\='t exist, the
 entry is excluded from the submenu."
   
   :group 'dir-treeview
@@ -498,12 +508,12 @@ way they handle prompting for the password:
 `dir-treeview-sudo-tramp' - Uses Tramp with method \"sudo\".  The password is
 read in the  minibuffer.
 
-`dir-treeview-sudo-nopasswd' - Uses `sudo´ without any arrangements to provide a
-password.  Choose this only if `sudo´ is configured in such a way that it doesn't
-ask for a password.
+`dir-treeview-sudo-nopasswd' - Uses `sudo´ without any arrangements to provide
+a password.  Choose this only if `sudo´ is configured in such a way that it
+doesn\\='t ask for a password.
 
-`dir-treeview-pkexec' - Uses `pkexec'.  The password is read in a graphical popup
-window.
+`dir-treeview-pkexec' - Uses `pkexec'.  The password is read in a graphical
+popup window.
 
 See the documentations of the functions for more information.  The first two
 functions doesn't require a graphical display, and are therefore possible
@@ -684,6 +694,11 @@ except that only functions suitable for text mode should be set als value."
   "The root node of the visible part of the tree.")
 
 (make-variable-buffer-local 'dir-treeview-start-node)
+
+(defvar dir-treeview-saved-theme-loaded nil
+  "Whether the theme saved in `dir-treeview-theme-file' was already loaded.
+This variable is initially nil and will be set to a non-nil value by
+`dir-treeview-load-saved-theme'.")
 
 (define-error 'dir-treeview-invalid-major-mode-error
   "Invalid major mode (expected dir-treeview-mode)" 'treeview-error)
@@ -1063,25 +1078,68 @@ which `dir-treeview-accept-filename-function' returns true."
         (setq contents (cdr contents))))
     filtered-contents))
 
+(defun dir-treeview-lexinum-sort-parse (str)
+  "Pre-processes STR (a string) for lexicographic-numeric sorting.
+This is an auxiliary function for `dir-treeview-lexinum-sort-compare'.  It splits
+STR into parts containing either non-digits or digits only.  The digits-only
+parts are converted to numbers.  The parts are returned as a list.  Example:
+For STR = \"foobar.12.4.txt\", the function returns (\"foobar.\" 12 \".\" 4 \".txt\")."
+  (let ( (pos 0) result)
+    (while (string-match "[0-9]+" str pos)
+      (let ( (before (substring str pos (match-beginning 0)))
+             (number (string-to-number (match-string 0 str))) )
+        (setq result (append result (if (> (length before) 0) (list before number) (list number)))
+              pos (match-end 0)) ))
+    (let ( (rest (substring str pos)) )
+      (when (> (length rest) 0) (setq result (append result (list rest))) ))
+    result))
+
+(defun dir-treeview-lexinum-sort-compare (str1 str2)
+  "Return non-nil if STR1 is less than STR2 in lexicographic-numeric order.
+The latter means: The strings are compared lexicographically, but sequences of
+digits are converted to numbers and compared as such.  This allows for sorting
+where, e.g., \"foobar.9.txt\" comes before \"foobar.10.txt\". In normal
+lexicographic order \"foobar.10.txt\" comes before \"foobar.9.txt\"."
+  (let ( (parts1 (dir-treeview-lexinum-sort-parse str1))
+         (parts2 (dir-treeview-lexinum-sort-parse str2)) )
+    (while (and parts1 parts2
+                (let ( (part1 (car parts1)) (part2 (car parts2)) )
+                  (or (and (stringp part1) (stringp part2) (string-equal part1 part2))
+                      (and (numberp part1) (numberp part2) (equal part1 part2)) )) )
+      (setq parts1 (cdr parts1)
+            parts2 (cdr parts2)) )
+    (let* ( (part1 (when parts1 (car parts1)))
+            (part2 (when parts2 (car parts2)))
+            (strp1 (and part1 (stringp part1)))
+            (strp2 (and part2 (stringp part2)))
+            (nump1 (and part1 (numberp part1)))
+            (nump2 (and part2 (numberp part2))) )
+      (or (and part1 part2 (or (and strp1 strp2 (string-collate-lessp part1 part2))
+                               (and nump1 nump2 (< part1 part2))
+                               (and nump1 strp2)))
+          (and (not part1) part2)))))
+
 (defun dir-treeview-default-compare-filenames (filename-1 filename-2)
   "Return non-nil if FILENAME-1 is less than FILENAME-2 in default sort order.
 This is the default implementation of `dir-treeview-compare-filenames-function'.
-The sort order implied by this function depends on the value of the boolean
-variable `dir-treeview-show-dirs-first'.  If it is nil, the sorting is simply
-lexicographic.  In fact, it is done by `string<'.
-If `dir-treeview-show-dirs-first' is non-nil, directories always come first,
-and the non-directories follow after them.  The directories and non-directories
-among each other are sorted lexicographically by `string<' again."
-  (if dir-treeview-show-dirs-first
-      (if (file-directory-p filename-1)       ;; filename-1 | filename-2
-          (if (file-directory-p filename-2)   ;; -----------+-----------
-              (string< filename-2 filename-1) ;;   dir      |   dir
-            nil)                              ;;   dir      |   non-dir
-        (if (file-directory-p filename-2)     ;;            |
-            t                                 ;;   non-dir  |   dir
-          (string< filename-2 filename-1)) )  ;;   non-dir  |   non-dir
-    (string< filename-2 filename-1)))
-
+The sort order implemented by this function depends on thr customizable variables
+`dir-treeview-show-dirs-first' and `dir-treeview-lexinum-sort-parse'.  If the
+former is non-nil, directories alwasy come before non-directories; otherwise the
+file type has no influence. If the latter is non-nil, filename are sorted in
+lexicographic-numeric order. This means strings are compared lexicographically,
+but sequences of digits are converted to numbers and compared as such.  This
+allows for sorting where, e.g., \"foobar.9.txt\" comes before \"foobar.10.txt\".
+In normal lexicographic order \"foobar.10.txt\" comes before \"foobar.9.txt\"."
+  (let ( (compare (if dir-treeview-lexicographic-numeric-sort 'dir-treeview-lexinum-sort-compare 'string-lessp)) )
+    (if dir-treeview-show-dirs-first
+        (if (file-directory-p filename-1)               ;; filename-1 | filename-2
+            (if (file-directory-p filename-2)           ;; -----------+-----------
+                (funcall compare filename-2 filename-1) ;;   dir      |   dir
+              nil)                                      ;;   dir      |   non-dir
+          (if (file-directory-p filename-2)             ;;            |
+              t                                         ;;   non-dir  |   dir
+            (funcall compare filename-2 filename-1)) )  ;;   non-dir  |   non-dir
+      (funcall compare filename-2 filename-1) )) )
 
 (defun dir-treeview-compare-filenames (filename-1 filename-2)
   "Return non-nil if FILENAME-1 is less than FILENAME-2 in actual sort order.
@@ -2170,10 +2228,9 @@ asked for a password."
 
 CMD, DIR, and ARGS have the same meaning as in `dir-treeview-exec'.
 
-Calls `sudo´ to run CMD as root in directory DIR with arguments ARGS.  Only
-works properly if `sudo´ doesn't ask for a password.  This is the case if
-the NOPASSWD flag is set for the current user in the `sudoers´ configuration
-\(see `man sudoers´ for more information).
+Calls sudo to run CMD as root in directory DIR with arguments ARGS.  Only
+works properly if `sudo´ doesn\\='t ask for a password.  This is the case if
+the NOPASSWD flag is set for the current user in the sudoers configuration.
 
 CMD is executed synchroniously.  If the exit code of the process is 0, returns
 t, otherwise, signals an error."
@@ -2388,22 +2445,6 @@ changed recursively."
               (dolist (node selected-nodes) (treeview-redisplay-node node)) )
           (treeview-unselect-all-nodes)
           (goto-char saved-point) ))))
-
-(defun dir-treeview-change-mode-at-point ()
-  "Change the file mode of the file at point or all selected files.
-
-In particular, can be used to change file permissions and file executablility.
-Calls the Unix/Linux command `chmod´.
-
-If the node at point is selected, calls
-`dir-treeview-change-mode-of-selected-files'.
-Otherwise, calls `dir-treeview-change-mode' for the node at point.
-If there is no node at point, does nothing."
-  (interactive)
-  (let ( (node (treeview-get-node-at-pos (point))) )
-    (when node
-      (if (treeview-node-selected-p node) (dir-treeview-change-mode-of-selected-files)
-        (treeview-call-for-node node 'dir-treeview-change-mode t t) ))))
 
 (defun dir-treeview-get-open-with-menu (node)
   "Create and return the 'Open with ...' submenu of the popup menu of NODE.
@@ -2714,11 +2755,6 @@ theme, this function can be called to add the package directory to
           (write-region (point-min) (point-max) dir-treeview-theme-file))
         (message "Theme saved"))
       (message "No theme to save")) ))
-
-(defvar dir-treeview-saved-theme-loaded nil
-  "Whether the theme saved in `dir-treeview-theme-file' was already loaded.
-This variable is initially nil and will be set to a non-nil value by
-`dir-treeview-load-saved-theme'.")
 
 (defun dir-treeview-load-saved-theme ()
   "Laod the theme saved in `dir-treeview-theme-file'.
